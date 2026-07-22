@@ -23,7 +23,7 @@
     'use strict';
 
     const SCRIPT_NAME = 'WME House Numbers to RPP';
-    const SCRIPT_VERSION = '2026.07.22.1';
+    const SCRIPT_VERSION = '2026.07.22.2';
     const LOG = '🏠 [HN→RPP]';
     const STORE = 'hn2rpp.settings';
     const SAVE_QUEUE_LIMIT = 50;   // WME saves at most 50 queued edits
@@ -33,8 +33,12 @@
 
     let selLineRef = null;
     let statusRef = null;
+    let listBtnRef = null;
     let convertBtnRef = null;
+    let listRef = null;
+    let selectAllRef = null;
     let lastSelSummary = '';
+    let scannedRows = [];   // {hn, checkbox} for the currently-listed segment(s)
 
     console.log(`%c${LOG} file executed — waiting for WME ready…`, 'color:#85f');
 
@@ -85,9 +89,9 @@
         if (summary !== lastSelSummary) {
             lastSelSummary = summary;
             selLineRef.innerHTML = summary;
-            if (convertBtnRef) {
-                convertBtnRef.disabled = !ids;
-                convertBtnRef.style.opacity = ids ? '1' : '0.6';
+            if (listBtnRef) {
+                listBtnRef.disabled = !ids;
+                listBtnRef.style.opacity = ids ? '1' : '0.6';
             }
         }
     }
@@ -136,9 +140,26 @@
         return keys;
     }
 
-    // ---- conversion -----------------------------------------------------------
+    // ---- list HNs (pick which to convert) -------------------------------------
 
-    async function convertSelected() {
+    function updateConvertBtn() {
+        const n = scannedRows.filter((r) => r.checkbox.checked).length;
+        if (convertBtnRef) {
+            convertBtnRef.disabled = n === 0;
+            convertBtnRef.style.opacity = n === 0 ? '0.6' : '1';
+            convertBtnRef.textContent = `🏠 Convert checked (${n})`;
+        }
+    }
+
+    function goTo(lon, lat) {
+        try {
+            wmeSdk.Map.setMapCenter({ lonLat: { lon, lat }, zoomLevel: 19 });
+        } catch (e) {
+            console.warn(`${LOG} go-to failed:`, e.message);
+        }
+    }
+
+    async function listHouseNumbers() {
         if (!wmeSdk) {
             setStatus('✗ WME SDK unavailable.', '#c00');
             return;
@@ -148,14 +169,67 @@
             setStatus('Select road segment(s) first.', '#444');
             return;
         }
+        setStatus('⏳ Fetching house numbers…', '#06c');
+        scannedRows = [];
+        if (listRef) {
+            listRef.innerHTML = '';
+        }
+        const houseNumbers = await wmeSdk.DataModel.HouseNumbers.fetchHouseNumbers({ segmentIds: ids });
+        houseNumbers.sort((a, b) => (parseInt(a.number, 10) || 0) - (parseInt(b.number, 10) || 0));
+        if (!houseNumbers.length) {
+            if (selectAllRef) {
+                selectAllRef.parentElement.style.display = 'none';
+            }
+            updateConvertBtn();
+            setStatus('No house numbers on the selected segment(s).', '#444');
+            return;
+        }
+        houseNumbers.forEach((hn) => {
+            const row = document.createElement('label');
+            row.style.cssText = 'display:flex;align-items:center;gap:8px;padding:4px 6px;border-bottom:1px solid #eee;font-size:12px;cursor:pointer;';
+            const cb = document.createElement('input');
+            cb.type = 'checkbox';
+            cb.addEventListener('change', updateConvertBtn);
+            const span = document.createElement('span');
+            span.textContent = hn.number;
+            span.style.cssText = 'flex:1;';
+            const go = document.createElement('button');
+            go.textContent = 'Go';
+            go.title = 'Pan/zoom to this house number';
+            go.style.cssText = 'padding:2px 7px;background:#06c;color:#fff;border:none;border-radius:4px;cursor:pointer;font-size:11px;';
+            go.addEventListener('click', (e) => {
+                e.preventDefault();
+                const c = hn.geometry.coordinates;
+                goTo(c[0], c[1]);
+            });
+            row.appendChild(cb);
+            row.appendChild(span);
+            row.appendChild(go);
+            listRef.appendChild(row);
+            scannedRows.push({ hn, checkbox: cb });
+        });
+        if (selectAllRef) {
+            selectAllRef.parentElement.style.display = 'flex';
+            selectAllRef.checked = false;
+        }
+        updateConvertBtn();
+        setStatus(`${houseNumbers.length} house number(s) on the selection — check the ones to convert, then Convert.`, '#444');
+    }
+
+    // ---- conversion -----------------------------------------------------------
+
+    async function convertChecked() {
+        if (!wmeSdk) {
+            setStatus('✗ WME SDK unavailable.', '#c00');
+            return;
+        }
+        const houseNumbers = scannedRows.filter((r) => r.checkbox.checked).map((r) => r.hn);
+        if (!houseNumbers.length) {
+            setStatus('Check at least one house number to convert.', '#444');
+            return;
+        }
         setConverting(true);
         try {
-            const houseNumbers = await wmeSdk.DataModel.HouseNumbers.fetchHouseNumbers({ segmentIds: ids });
-            if (!houseNumbers.length) {
-                setConverting(false);
-                setStatus('No house numbers on the selected segment(s) — nothing to convert.', '#444');
-                return;
-            }
             const dupKeys = existingRppKeys();
             const dist = settings.entryPointDistance ?? 5;
             const lock = settings.defaultLockLevel ?? 1;
@@ -226,6 +300,9 @@
             }
             setStatus(msg, stoppedFull ? '#b26a00' : '#0a7');
             console.log(`%c${LOG} converted=${converted} dedupDeleted=${dedupDeleted} skipped=${skipped}${stoppedFull ? ' (queue full)' : ''}`, 'color:#85f;font-weight:bold');
+            // Re-list what's left (converted HNs are gone) so a second pass after
+            // a save works on the remaining ones.
+            await listHouseNumbers();
         } catch (e) {
             setConverting(false);
             setStatus(`✗ Convert failed: ${e.message}`, '#c00');
@@ -245,8 +322,13 @@
     function setConverting(on) {
         if (convertBtnRef) {
             convertBtnRef.disabled = on;
-            convertBtnRef.textContent = on ? '⏳ Converting…' : '🏠 Convert HNs → RPP';
+            if (on) {
+                convertBtnRef.textContent = '⏳ Converting…';
+            }
             convertBtnRef.style.opacity = on ? '0.6' : '1';
+        }
+        if (listBtnRef) {
+            listBtnRef.disabled = on;
         }
     }
 
@@ -264,10 +346,13 @@
         tabPane.innerHTML = `
             <div style="font-family:sans-serif;font-size:12px;">
               <h2 style="font-size:14px;margin:6px 0;">🏠 HN → RPP <span style="font-weight:normal;color:#888;font-size:10px;">v${SCRIPT_VERSION}</span></h2>
-              <p style="color:#555;margin:4px 0 8px;">Converts the house numbers on the selected segment(s) into RPPs, carrying each HN's stop point onto the RPP's entry point (for houses set far off the road). <b>Unsaved</b> until you save in WME.</p>
+              <p style="color:#555;margin:4px 0 8px;">Lists the house numbers on the selected segment(s) so you can <b>check the specific ones</b> to convert into RPPs — carrying each HN's stop point onto the RPP's entry point (for houses set far off the road). <b>Unsaved</b> until you save in WME.</p>
               <div id="hn2rpp-selline" style="margin:4px 0 8px;padding:5px 8px;background:#f6f2ff;border-left:3px solid #85f;border-radius:3px;font-size:11px;color:#423;">Select the road segment(s) whose house numbers you want to convert.</div>
-              <button id="hn2rpp-convert" disabled style="padding:7px 12px;background:#85f;color:#fff;border:none;border-radius:5px;font-size:13px;font-weight:bold;cursor:pointer;">🏠 Convert HNs → RPP</button>
-              <div id="hn2rpp-status" style="margin:8px 0;padding:6px 8px;background:#f3f3f3;border-radius:4px;font-size:11px;color:#444;">Idle — select a segment and click Convert.</div>
+              <button id="hn2rpp-list" disabled style="padding:7px 12px;background:#06c;color:#fff;border:none;border-radius:5px;font-size:13px;font-weight:bold;cursor:pointer;">📋 List house numbers</button>
+              <div id="hn2rpp-status" style="margin:8px 0;padding:6px 8px;background:#f3f3f3;border-radius:4px;font-size:11px;color:#444;">Idle — select a segment and click List.</div>
+              <label style="display:none;align-items:center;gap:8px;padding:4px 6px;font-size:12px;font-weight:bold;background:#f6f6f6;"><input type="checkbox" id="hn2rpp-all"> Select all / none</label>
+              <div id="hn2rpp-list-rows" style="max-height:300px;overflow:auto;"></div>
+              <button id="hn2rpp-convert" disabled style="margin-top:8px;padding:7px 12px;background:#85f;color:#fff;border:none;border-radius:5px;font-size:13px;font-weight:bold;cursor:pointer;">🏠 Convert checked (0)</button>
               <div style="margin-top:10px;padding-top:8px;border-top:1px solid #eee;">
                 <label style="display:block;font-size:11px;margin:4px 0;"><input type="checkbox" id="hn2rpp-dup"> Skip addresses that already have an RPP (delete the duplicate HN)</label>
                 <label style="display:block;font-size:11px;margin:4px 0;">Entry-point distance from the segment (m): <input type="number" id="hn2rpp-dist" min="0" max="100" step="1" style="width:56px;padding:2px 4px;"></label>
@@ -276,9 +361,24 @@
             </div>`;
         selLineRef = tabPane.querySelector('#hn2rpp-selline');
         statusRef = tabPane.querySelector('#hn2rpp-status');
+        listBtnRef = tabPane.querySelector('#hn2rpp-list');
+        listRef = tabPane.querySelector('#hn2rpp-list-rows');
+        selectAllRef = tabPane.querySelector('#hn2rpp-all');
         convertBtnRef = tabPane.querySelector('#hn2rpp-convert');
+        listBtnRef.addEventListener('click', () => {
+            listHouseNumbers().catch((e) => {
+                setStatus(`✗ List failed: ${e.message}`, '#c00');
+                console.error(`${LOG} list failed:`, e);
+            });
+        });
+        selectAllRef.addEventListener('change', () => {
+            scannedRows.forEach((r) => {
+                r.checkbox.checked = selectAllRef.checked;
+            });
+            updateConvertBtn();
+        });
         convertBtnRef.addEventListener('click', () => {
-            convertSelected().catch((e) => {
+            convertChecked().catch((e) => {
                 setConverting(false);
                 setStatus(`✗ Convert failed: ${e.message}`, '#c00');
             });
@@ -331,7 +431,8 @@
         setupTab();
     }
 
-    window.hnToRppConvert = () => convertSelected().catch((e) => console.error(`${LOG} convert failed:`, e));
+    window.hnToRppList = () => listHouseNumbers().catch((e) => console.error(`${LOG} list failed:`, e));
+    window.hnToRppConvert = () => convertChecked().catch((e) => console.error(`${LOG} convert failed:`, e));
 
     if (W?.userscripts?.state?.isReady) {
         start();

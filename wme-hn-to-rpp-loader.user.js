@@ -1,11 +1,11 @@
 // ==UserScript==
 // @name         WME House Numbers to RPP
 // @namespace    http://tampermonkey.net/
-// @version      2026.07.22.1
+// @version      2026.07.22.2
 // @description  Convert existing house numbers on selected segment(s) into Residential Point Places (RPPs), carrying each HN's stop point onto the RPP entry point — for mountain/rural houses set far off the road. Its own 🏠 HN→RPP side-panel tab; unsaved until you save in WME.
 // @match        https://www.waze.com/*editor*
 // @match        https://beta.waze.com/*editor*
-// @require      https://raw.githubusercontent.com/manchesterjm/WME_HN_to_RPP/master/wme-hn-to-rpp.user.js?v=2026.07.22.1
+// @require      https://raw.githubusercontent.com/manchesterjm/WME_HN_to_RPP/master/wme-hn-to-rpp.user.js?v=2026.07.22.2
 // @grant        none
 // ==/UserScript==
 
