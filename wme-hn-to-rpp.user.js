@@ -1,8 +1,10 @@
 // WME House Numbers → RPP — main logic (loaded via the loader's @require).
 //
 // Converts EXISTING segment house numbers on the selected segment(s) into
-// Residential Point Places (RPPs), carrying each HN's stop point onto the new
-// RPP's entry point. Built for mountain / rural areas where houses sit far off
+// Residential Point Places (RPPs). The HN's old stop point is DISCARDED with
+// the HN (often mis-dragged in rural areas); the new RPP gets a FRESH entry
+// point at the house itself, to be dragged to the driveway per place (Josh's
+// call 2026-07-22). Built for mountain / rural areas where houses sit far off
 // the road: an RPP with a road-side entry point navigates to the driveway, a
 // bare HN does not.
 //
@@ -23,13 +25,13 @@
     'use strict';
 
     const SCRIPT_NAME = 'WME House Numbers to RPP';
-    const SCRIPT_VERSION = '2026.07.22.2';
+    const SCRIPT_VERSION = '2026.07.22.3';
     const LOG = '🏠 [HN→RPP]';
     const STORE = 'hn2rpp.settings';
     const SAVE_QUEUE_LIMIT = 50;   // WME saves at most 50 queued edits
 
     let wmeSdk = null;
-    let settings = { noDuplicates: true, entryPointDistance: 5, defaultLockLevel: 1 };
+    let settings = { noDuplicates: true, defaultLockLevel: 1 };
 
     let selLineRef = null;
     let statusRef = null;
@@ -94,26 +96,6 @@
                 listBtnRef.style.opacity = ids ? '1' : '0.6';
             }
         }
-    }
-
-    // ---- geometry -------------------------------------------------------------
-
-    // A point `distanceMeters` from `start` toward `target` (the HN's stop point
-    // nudged off the segment so the RPP entry point doesn't sit on the road).
-    function interpolatedPoint(start, target, distanceMeters) {
-        const [startLon, startLat] = start;
-        const [targetLon, targetLat] = target;
-        const latMid = (startLat + targetLat) / 2;
-        const mPerDegLat = 111111;
-        const mPerDegLon = 111111 * Math.cos((latMid * Math.PI) / 180);
-        const dLon = (targetLon - startLon) * mPerDegLon;
-        const dLat = (targetLat - startLat) * mPerDegLat;
-        const totalDist = Math.sqrt(dLon * dLon + dLat * dLat);
-        if (totalDist <= distanceMeters || totalDist === 0) {
-            return target;
-        }
-        const t = distanceMeters / totalDist;
-        return [startLon + t * (targetLon - startLon), startLat + t * (targetLat - startLat)];
     }
 
     // ---- duplicate guard ------------------------------------------------------
@@ -231,7 +213,6 @@
         setConverting(true);
         try {
             const dupKeys = existingRppKeys();
-            const dist = settings.entryPointDistance ?? 5;
             const lock = settings.defaultLockLevel ?? 1;
             let converted = 0;
             let dedupDeleted = 0;
@@ -258,12 +239,10 @@
                     dedupDeleted++;
                     continue;
                 }
-                // Entry point = HN stop point (fractionPoint) nudged toward the
-                // house; if the HN has no stop point, use the house point itself.
+                // The HN's old stop point is discarded with the HN. The RPP gets
+                // a FRESH entry point at the house itself — dragged to the
+                // driveway manually per place (Josh's call 2026-07-22).
                 const housePt = hn.geometry.coordinates;
-                const entryPt = (hn.fractionPoint && hn.fractionPoint.coordinates)
-                    ? interpolatedPoint(hn.fractionPoint.coordinates, housePt, dist)
-                    : housePt;
                 let venueId;
                 try {
                     venueId = wmeSdk.DataModel.Venues.addVenue({
@@ -274,7 +253,7 @@
                     wmeSdk.DataModel.Venues.updateVenue({ venueId, lockRank: lock });
                     wmeSdk.DataModel.Venues.replaceNavigationPoints({
                         venueId,
-                        navigationPoints: [{ point: { type: 'Point', coordinates: entryPt }, isPrimary: true }],
+                        navigationPoints: [{ point: { type: 'Point', coordinates: housePt }, isPrimary: true }],
                     });
                     wmeSdk.DataModel.HouseNumbers.deleteHouseNumber({ houseNumberId: hn.id });
                     converted++;
@@ -346,7 +325,7 @@
         tabPane.innerHTML = `
             <div style="font-family:sans-serif;font-size:12px;">
               <h2 style="font-size:14px;margin:6px 0;">🏠 HN → RPP <span style="font-weight:normal;color:#888;font-size:10px;">v${SCRIPT_VERSION}</span></h2>
-              <p style="color:#555;margin:4px 0 8px;">Lists the house numbers on the selected segment(s) so you can <b>check the specific ones</b> to convert into RPPs — carrying each HN's stop point onto the RPP's entry point (for houses set far off the road). <b>Unsaved</b> until you save in WME.</p>
+              <p style="color:#555;margin:4px 0 8px;">Lists the house numbers on the selected segment(s) so you can <b>check the specific ones</b> to convert into RPPs. The old HN stop point is <b>discarded</b>; each new RPP gets a <b>fresh entry point at the house</b> — drag it to the driveway. <b>Unsaved</b> until you save in WME.</p>
               <div id="hn2rpp-selline" style="margin:4px 0 8px;padding:5px 8px;background:#f6f2ff;border-left:3px solid #85f;border-radius:3px;font-size:11px;color:#423;">Select the road segment(s) whose house numbers you want to convert.</div>
               <button id="hn2rpp-list" disabled style="padding:7px 12px;background:#06c;color:#fff;border:none;border-radius:5px;font-size:13px;font-weight:bold;cursor:pointer;">📋 List house numbers</button>
               <div id="hn2rpp-status" style="margin:8px 0;padding:6px 8px;background:#f3f3f3;border-radius:4px;font-size:11px;color:#444;">Idle — select a segment and click List.</div>
@@ -355,7 +334,6 @@
               <button id="hn2rpp-convert" disabled style="margin-top:8px;padding:7px 12px;background:#85f;color:#fff;border:none;border-radius:5px;font-size:13px;font-weight:bold;cursor:pointer;">🏠 Convert checked (0)</button>
               <div style="margin-top:10px;padding-top:8px;border-top:1px solid #eee;">
                 <label style="display:block;font-size:11px;margin:4px 0;"><input type="checkbox" id="hn2rpp-dup"> Skip addresses that already have an RPP (delete the duplicate HN)</label>
-                <label style="display:block;font-size:11px;margin:4px 0;">Entry-point distance from the segment (m): <input type="number" id="hn2rpp-dist" min="0" max="100" step="1" style="width:56px;padding:2px 4px;"></label>
                 <label style="display:block;font-size:11px;margin:4px 0;">Default lock level: <select id="hn2rpp-lock" style="padding:2px 4px;"><option value="0">1</option><option value="1">2</option><option value="2">3</option><option value="3">4</option><option value="4">5</option><option value="5">6</option></select></label>
               </div>
             </div>`;
@@ -385,19 +363,11 @@
         });
 
         const dup = tabPane.querySelector('#hn2rpp-dup');
-        const distIn = tabPane.querySelector('#hn2rpp-dist');
         const lockIn = tabPane.querySelector('#hn2rpp-lock');
         dup.checked = settings.noDuplicates;
-        distIn.value = settings.entryPointDistance;
         lockIn.value = String(settings.defaultLockLevel);
         dup.addEventListener('change', () => {
             settings.noDuplicates = dup.checked;
-            saveSettings();
-        });
-        distIn.addEventListener('change', () => {
-            const v = parseInt(distIn.value, 10);
-            settings.entryPointDistance = isFinite(v) ? Math.min(100, Math.max(0, v)) : 5;
-            distIn.value = settings.entryPointDistance;
             saveSettings();
         });
         lockIn.addEventListener('change', () => {
